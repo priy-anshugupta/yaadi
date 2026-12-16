@@ -5,6 +5,7 @@ in the task's source quote and the reference time, and flags what stays ambiguou
 from __future__ import annotations
 
 import re
+import unicodedata
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
@@ -35,7 +36,12 @@ WEEKDAY_DEVA = [["सोमवार", "मंडे"], ["मंगळवार"
 
 
 def _has(word: str, text: str) -> bool:
-    return re.search(rf"(?<!\w){re.escape(word)}(?!\w)", text, re.IGNORECASE) is not None
+    # Python's \w excludes vowel marks, so it sees कल as a whole word in कला.
+    for match in re.finditer(rf"(?<!\w){re.escape(word)}(?!\w)", text, re.IGNORECASE):
+        neighbours = (match.start() - 1, match.end())
+        if not any(0 <= i < len(text) and unicodedata.category(text[i]).startswith("M") for i in neighbours):
+            return True
+    return False
 
 
 def weekday_in(quote: str) -> int | None:

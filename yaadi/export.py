@@ -13,6 +13,7 @@ EVENT_MINUTES = 30
 
 
 def _esc(s: str) -> str:
+    s = s.replace("\r\n", "\n").replace("\r", "\n")
     return s.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")
 
 

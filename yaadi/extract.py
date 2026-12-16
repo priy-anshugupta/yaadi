@@ -72,7 +72,7 @@ class CompactOut(BaseModel):
                 raise ValueError(f"each task must be [title, day, time, people, cue(, true)], got {r!r}")
             if r[1] is not None and not isinstance(r[1], int):
                 raise ValueError(f"day must be an integer or null, got {r[1]!r}")
-            if r[2] is not None and not re.fullmatch(r"\d{1,2}:\d{2}", str(r[2])):
+            if r[2] is not None and not re.fullmatch(r"(?:[01]?\d|2[0-3]):[0-5]\d", str(r[2])):
                 raise ValueError(f"time must be HH:MM or null, got {r[2]!r}")
             if not isinstance(r[3], list):
                 raise ValueError(f"people must be a list, got {r[3]!r}")
@@ -86,7 +86,8 @@ def build_messages(transcript: str, ref: datetime, error: str | None = None, pre
             {"role": "user", "content": f"Transcript: {transcript}"}]
     if error:
         msgs += [{"role": "assistant", "content": prev or ""},
-                 {"role": "user", "content": f"That was invalid: {error}\nReturn ONLY the corrected JSON object."}]
+                 {"role": "user", "content": f"That was invalid: {error}\nReturn only the language line followed "
+                                            "by the corrected pipe-separated task lines."}]
     return msgs
 
 
@@ -154,10 +155,12 @@ def clause_for(transcript: str, cue: str, title: str, people: list[str]) -> str:
     clauses = [c.strip() for c in _SPLIT.split(transcript) if c and c.strip()]
     if not clauses:
         return cue or ""
-    if cue:
-        for c in clauses:
-            if cue in c:
-                return _window(c, cue)
+    matches = [c for c in clauses if cue and cue in c]
+    if matches:
+        # Several tasks may share a cue like "tomorrow". Break ties using the task itself.
+        terms = set(re.findall(r"\w+", " ".join([title, *people]).lower()))
+        best = max(matches, key=lambda c: len(terms & set(re.findall(r"\w+", c.lower()))))
+        return _window(best, cue)
     want = set(re.findall(r"\w+", " ".join([cue, title, *people]).lower()))
     best = max(clauses, key=lambda c: len(want & set(re.findall(r"\w+", c.lower()))))
     return best if want & set(re.findall(r"\w+", best.lower())) else (cue or "")
@@ -172,15 +175,18 @@ def expand(out: CompactOut, ref: datetime, transcript: str = "") -> Extraction:
         unsure = len(r) == 6 and bool(r[5])
         due, prec = None, "none"
         if day is not None:
-            d = ref.date() + timedelta(days=int(day))
+            try:
+                d = ref.date() + timedelta(days=day)
+            except OverflowError as exc:
+                raise ValueError(f"day offset is outside the supported date range: {day}") from exc
             if clock:
                 h, m = (int(x) for x in str(clock).split(":"))
-                due, prec = datetime.combine(d, time(min(h, 23), min(m, 59)), tzinfo=dates.TZ), "datetime"
+                due, prec = datetime.combine(d, time(h, m), tzinfo=dates.TZ), "datetime"
             else:
                 due, prec = datetime.combine(d, time(0, 0), tzinfo=dates.TZ), "date"
         elif clock:  # a time with no day: assume today and ask the user to check
             h, m = (int(x) for x in str(clock).split(":"))
-            due, prec, unsure = datetime.combine(ref.date(), time(min(h, 23), min(m, 59)), tzinfo=dates.TZ), "datetime", True
+            due, prec, unsure = datetime.combine(ref.date(), time(h, m), tzinfo=dates.TZ), "datetime", True
         quote = clause_for(transcript, cue, title, people) if transcript else cue
         tasks.append(Task(title=title, due=due.isoformat() if due else None, due_precision=prec,
                           people=people, source_quote=quote, cue=cue, low_confidence=unsure))
